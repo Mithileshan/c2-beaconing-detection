@@ -1,0 +1,54 @@
+{
+  "analysis_time": "2026-04-24T15:42:11.882344+00:00",
+  "source_file": "captures/beacon_traffic.csv",
+  "packets_analyzed": 4821,
+  "flows_analyzed": 12,
+  "parameters": {
+    "cv_threshold": 0.3,
+    "min_samples": 10,
+    "min_duration": 60.0,
+    "max_bps": 100.0
+  },
+  "summary": {
+    "beaconing_alerts": 1,
+    "reverse_shell_alerts": 1,
+    "total_alerts": 2
+  },
+  "beaconing_detections": [
+    {
+      "detection_type": "beaconing",
+      "src_ip": "172.22.0.50",
+      "dst_ip": "172.22.0.10",
+      "dst_port": 8080,
+      "beacon_interval_secs": 30.21,
+      "cv": 0.097,
+      "jitter_estimate_pct": 9.7,
+      "sample_count": 18,
+      "total_duration_secs": 541.0,
+      "severity": "HIGH",
+      "iat_stats": {
+        "sample_count": 18,
+        "iat_count": 17,
+        "mean_iat_secs": 30.21,
+        "std_iat_secs": 2.93,
+        "cv": 0.097,
+        "min_iat_secs": 25.8,
+        "max_iat_secs": 34.9,
+        "total_duration_secs": 541.0
+      }
+    }
+  ],
+  "reverse_shell_detections": [
+    {
+      "detection_type": "reverse_shell_candidate",
+      "src_ip": "172.22.0.50",
+      "dst_ip": "172.22.0.10",
+      "dst_port": 4444,
+      "duration_secs": 423.0,
+      "total_bytes": 8912,
+      "bytes_per_sec": 21.07,
+      "packet_count": 184,
+      "severity": "CRITICAL"
+    }
+  ]
+}

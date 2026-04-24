@@ -1,0 +1,99 @@
+| ============================================================
+| Splunk SPL — C2 Beaconing & Reverse Shell Detection
+| ============================================================
+| Indexes:
+|   security  — structured alerts from detect_beaconing.py
+|   network   — packet-level tshark CSV (sourcetype=tshark_csv)
+
+
+| ── R1: Periodic outbound connections (time-bucketed frequency) ─────────────
+| Groups by src→dst:dport pair and measures connection frequency over 1-hour
+| windows. A constant rate (low variance) is the beaconing signature.
+
+index=network sourcetype="tshark_csv"
+| eval flow = ip_src . "→" . ip_dst . ":" . tcp_dstport
+| bin _time span=1m
+| stats count as connections by _time, ip_src, ip_dst, tcp_dstport, flow
+| streamstats window=60 current=t
+    avg(connections)    as avg_rate
+    stdev(connections)  as std_rate
+  by flow
+| eval cv = if(avg_rate > 0, round(std_rate / avg_rate, 3), null())
+| where cv < 0.30 AND avg_rate >= 0.5
+    /* ↑ cv < 0.30 means < 30% variation from mean — beaconing signature
+       avg_rate >= 0.5 means at least 1 connection per 2 minutes — exclude
+       daily cron jobs which also have low CV */
+| table _time, ip_src, ip_dst, tcp_dstport, avg_rate, std_rate, cv
+| sort cv
+
+
+| ── R2: Outbound connections on unusual ports (reverse shell candidates) ─────
+| Standard trusted ports: 80, 443, 22, 8080, 8443, 53, 25, 587, 993, 995
+
+index=network sourcetype="tshark_csv"
+| where
+    NOT tcp_dstport IN (20,21,22,25,53,67,80,110,123,143,389,443,445,
+                        465,587,636,993,995,1433,3306,3389,5432,8080,8443)
+| stats
+    count            as packet_count
+    sum(frame_len)   as total_bytes
+    range(_time)     as duration_secs
+    min(_time)       as session_start
+  by ip_src, ip_dst, tcp_dstport
+| eval bps = round(total_bytes / max(duration_secs, 1), 2)
+| where duration_secs > 60 AND bps < 100
+    /* Long duration + low bandwidth = interactive shell, not file transfer */
+| eval severity = case(
+    duration_secs > 600 AND bps < 10,  "CRITICAL",
+    duration_secs > 120 AND bps < 50,  "HIGH",
+    true(),                             "MEDIUM"
+  )
+| eval session_start = strftime(session_start, "%Y-%m-%d %H:%M:%S")
+| sort - duration_secs
+| table ip_src, ip_dst, tcp_dstport, duration_secs, total_bytes, bps, severity, session_start
+
+
+| ── R3: Long-duration low-bandwidth sessions (all ports) ────────────────────
+| Catches reverse shells tunnelled over port 443 to blend in.
+| Distinguishes them from legitimate HTTPS by their low data rate.
+| Legitimate HTTPS: bulk transfers, > 1 KB/s  ← NOT this rule
+| Reverse shell: keystrokes + output, < 100 B/s  ← this rule
+
+index=network sourcetype="tshark_csv"
+| stats
+    sum(frame_len) as total_bytes
+    range(_time)   as duration_secs
+    count          as packets
+  by ip_src, ip_dst, tcp_dstport
+| eval bps = round(total_bytes / max(duration_secs, 1), 2)
+| where
+    duration_secs > 120
+    AND bps < 100
+    AND total_bytes > 500   /* eliminate idle connections with no data */
+| sort - duration_secs
+| table ip_src, ip_dst, tcp_dstport, duration_secs, total_bytes, bps, packets
+
+
+| ── R4: Beaconing alerts from detect_beaconing.py (structured JSON) ─────────
+| Requires indexing detect_beaconing.py JSON output via HEC or file monitor.
+
+index=security sourcetype="ids:beaconing"
+| table _time, src_ip, dst_ip, dst_port, beacon_interval_secs, cv,
+        jitter_estimate_pct, sample_count, severity
+| sort cv
+
+
+| ── R5: Correlate beaconing IP with reverse shell on same destination ────────
+
+index=security sourcetype="ids:beaconing"
+| rename src_ip as beacon_src
+| join type=inner beacon_src [
+    search index=network sourcetype="tshark_csv"
+    | where NOT tcp_dstport IN (80,443,22,8080)
+    | stats count as shell_packets, sum(frame_len) as shell_bytes by ip_src, tcp_dstport
+    | where shell_bytes > 1000
+    | rename ip_src as beacon_src
+    | fields beacon_src, tcp_dstport, shell_bytes
+  ]
+| table beacon_src, dst_ip, beacon_interval_secs, cv, tcp_dstport, shell_bytes
+| eval note = "Same IP: beaconing C2 + reverse shell session — high confidence compromise"

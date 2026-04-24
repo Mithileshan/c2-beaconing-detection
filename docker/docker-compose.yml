@@ -1,0 +1,69 @@
+version: "3.9"
+
+# Completely air-gapped lab network.
+# Attacker container hosts the C2 listener.
+# Victim container runs the beacon_simulator.py script.
+
+networks:
+  c2-lab:
+    driver: bridge
+    internal: true      # no internet egress — all traffic stays in the lab
+    ipam:
+      config:
+        - subnet: 172.22.0.0/24
+
+services:
+
+  # ── C2 Listener (attacker-side) ────────────────────────────────────────────
+  c2-listener:
+    image: python:3.11-slim
+    container_name: c2-listener
+    hostname: c2-server
+    networks:
+      c2-lab:
+        ipv4_address: 172.22.0.10
+    ports:
+      - "8080:8080"     # expose on host for curl testing
+    command: >
+      python3 -c "
+      import http.server, socketserver, time
+      class Handler(http.server.BaseHTTPRequestHandler):
+          def do_GET(self):
+              self.send_response(200)
+              self.end_headers()
+              ts = time.strftime('%Y-%m-%d %H:%M:%S')
+              print(f'[{ts}] Beacon from {self.client_address[0]}: {self.path}', flush=True)
+              # Optionally respond with a command: b'cmd:whoami'
+              self.wfile.write(b'OK')
+          def log_message(self, *a): pass
+      with socketserver.TCPServer(('', 8080), Handler) as srv:
+          print('C2 listener ready on :8080', flush=True)
+          srv.serve_forever()
+      "
+    restart: unless-stopped
+
+  # ── Victim (beacon source) ────────────────────────────────────────────────
+  # Runs beacon_simulator.py pointing at the C2 listener.
+  victim:
+    image: python:3.11-slim
+    container_name: victim
+    hostname: workstation-01
+    networks:
+      c2-lab:
+        ipv4_address: 172.22.0.50
+    volumes:
+      - ../scripts:/scripts:ro
+      - ../sample_output:/output
+    command: >
+      sh -c "pip install requests -q &&
+             python3 /scripts/beacon_simulator.py
+               --url http://172.22.0.10:8080/beacon
+               --interval 30
+               --jitter 0.15
+               --duration 600
+               --payload-size 64
+               --log-file /output/beacon_log.jsonl
+               --output-json"
+    depends_on:
+      - c2-listener
+    restart: "no"
